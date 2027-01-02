@@ -18,9 +18,9 @@ except Exception:
     NOW = datetime.utcnow() - timedelta(hours=5)
 
 ap = argparse.ArgumentParser()
-for k in ("latest", "desk", "status", "record", "config", "prices", "out"):
+for k in ("latest", "desk", "status", "record", "config", "prices", "ledger", "skip", "out"):
     ap.add_argument("--" + k)
-ap.add_argument("--pick", type=int, default=1)
+ap.add_argument("--pick", type=int, default=0)
 a = ap.parse_args()
 J = lambda p, d=None: json.load(open(p, encoding="utf-8")) if p else (d if d is not None else {})
 L, DS, ST = J(a.latest), J(a.desk), J(a.status, {})
@@ -38,7 +38,45 @@ while nxt.weekday() >= 5:
 session = nxt.strftime("%A, %b ") + str(nxt.day) + nxt.strftime(", %Y")
 
 best = L.get("best") or []
-pick = best[a.pick - 1] if 0 < a.pick <= len(best) else (best[0] if best else None)
+
+# ---------- safety gate: bad data, size and portfolio limits (PLAYBOOK section 5) ----------
+GROUPS = {"oil": "CL HO RB BRN BZ", "Treasuries": "ZT ZF ZN ZB", "US stocks": "ES NQ RTY YM", "precious metals": "GC SI PL", "grains": "ZC ZS ZW",
+          "US dollar": "DX 6E 6J 6B 6A 6C", "crypto": "BTC ETH", "livestock": "LE HE", "softs": "KC SB CC CT"}
+ROOT = lambda sym: sym.split(":")[1].replace("1!", "")
+GROUP = lambda sym: next((g for g, v in GROUPS.items() if ROOT(sym) in v.split()), ROOT(sym))
+rows = J(a.ledger, {}) if a.ledger else {}
+rows = (rows.get("data") or rows).get("rows") or []
+held = [r for r in rows if r.get("status") not in ("CLOSED", "SKIPPED") and r.get("date") != asof]
+max_open = int(CFG.get("max_open_positions") or 3)
+
+
+def blocked(b):
+    bars = (PR.get(b["sym"]) or {}).get("bars") or []
+    if not bars:
+        return "no price history"
+    if bars[-1][0] < asof:
+        return f"price data is old (last close {bars[-1][0]})"
+    if any(x[2] == x[3] for x in bars[-15:]):
+        return "some recent days have no real high and low, so the stop cannot be trusted"
+    if b["sym"] in (a.skip or "").split(","):
+        return "contract expires too soon for this hold"
+    size = str((b.get("plan") or {}).get("size") or "")
+    if " x" not in size or size.upper().startswith("NOT"):
+        return "one contract risks more than the per-trade limit"
+    if len(held) >= max_open:
+        return f"{len(held)} paper trades are already open (limit {max_open})"
+    same = [r["name"] for r in held if GROUP(r["sym"]) == GROUP(b["sym"])]
+    if same:
+        return f"already holding {same[0]} in the same group ({GROUP(b['sym'])})"
+    return None
+
+
+gate = [(b, blocked(b)) for b in best]
+if a.pick:
+    pick = best[a.pick - 1] if a.pick <= len(best) and not gate[a.pick - 1][1] else None
+else:
+    pick = next((b for b, why in gate if not why), None)
+gate_notes = [{"name": b["name"], "dir": b["dir"], "why": why} for b, why in gate if why]
 
 
 def prob_of(b):
@@ -61,7 +99,7 @@ def exp_move(b):
     return None if pct is None else ("+" if pct > 0 else "") + str(pct) + "%"
 
 
-bp = {}
+bp = {} if pick else {"asof": asof}
 if pick:
     pl = pick.get("plan") or {}
     drivers = []
@@ -188,6 +226,11 @@ data = {
     "watch": (DS.get("watch") or [])[:10], "news": [{"t": n.get("t"), "title": n.get("title"), "take": ""} for n in (DS.get("news") or [])[:8]],
     "sources": [],
 }
+data["gate"] = {"blocked": gate_notes, "open_trades": len(held), "max_open": max_open}
+if not pick:
+    data["verdict"] = {"stance": "NO TRADE", "headline": "No new trade tonight",
+                       "summary": "The safety checks turned down every idea. " + "; ".join(f"{g['name']}: {g['why']}" for g in gate_notes[:4]) + ".",
+                       "no_trade_reason": "No idea passed the data and risk checks."}
 json.dump(data, open(a.out, "w", encoding="utf-8"), indent=1)
-print(json.dumps({"session": session, "session_date": nxt.isoformat(), "asof": asof, "best": bp.get("name"), "dir": bp.get("dir"), "prob": bp.get("prob"), "grade": bp.get("grade"), "trade": {k: trade.get(k) for k in ("action", "contract", "qty", "entry_when", "entry_rule", "stop", "exit_rule", "max_loss_usd")},
+print(json.dumps({"session": session, "session_date": nxt.isoformat(), "asof": asof, "NO_PLAN": not pick, "blocked": gate_notes, "best": bp.get("name"), "dir": bp.get("dir"), "prob": bp.get("prob"), "grade": bp.get("grade"), "trade": {k: trade.get(k) for k in ("action", "contract", "qty", "entry_when", "entry_rule", "stop", "exit_rule", "max_loss_usd")},
                   "candidates": [f'{b["rank"]}. {b["name"]} {b["dir"]} ({b.get("kind")}, grade {b.get("grade")}, chance {prob_of(b)}%)' for b in best]}))
