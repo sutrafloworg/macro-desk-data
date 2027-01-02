@@ -1,0 +1,42 @@
+name: databento-check
+# Free metadata lookups only: nothing is downloaded or bought. The key is never printed.
+on:
+  push:
+    branches: [databento-test]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Free lookups
+        env:
+          K: ${{ secrets.DATABENTO_API_KEY }}
+        run: |
+          cat > t.py <<'PY'
+          import os,json,base64,urllib.request as u,urllib.parse as p,urllib.error as e,datetime as d
+          k=os.environ["K"].strip(); H={"Authorization":"Basic "+base64.b64encode((k+":").encode()).decode()}
+          def g(m,**a):
+              try: return json.load(u.urlopen(u.Request("https://hist.databento.com/v0/metadata."+m+"?"+p.urlencode(a),headers=H),timeout=60))
+              except e.HTTPError as x: return "ERR %s %s"%(x.code,x.read().decode()[:300])
+              except Exception as x: return "ERR "+type(x).__name__
+          print("NOW",d.datetime.utcnow(),"KEY SET",bool(k))
+          print("DATASETS",g("list_datasets"))
+          C="CL HO RB NG GC SI PL HG ES NQ RTY YM ZT ZF ZN ZB 6E 6J 6B 6A 6C ZC ZS ZW LE HE BTC ETH MBT MET".split()
+          for ds,R in (("GLBX.MDP3",C),("IFUS.IMPACT","CT KC SB CC DX".split())):
+              r=g("get_dataset_range",dataset=ds)
+              if isinstance(r,dict): print("RANGE",ds,r.get("start"),r.get("end"),{s:v for s,v in (r.get("schema") or {}).items() if s.startswith("ohlcv")})
+              else: print("RANGE",ds,r)
+              up=g("list_unit_prices",dataset=ds)
+              print("UNIT",ds,[(x["mode"],{s:v for s,v in x["unit_prices"].items() if "ohlcv" in s}) for x in up] if isinstance(up,list) else up)
+              for s in R:
+                  a=dict(dataset=ds,symbols=s+".v.0",stype_in="continuous",schema="ohlcv-1d",start="2026-12-01",end="2026-12-30")
+                  print("SYM",s,g("get_record_count",**a),g("get_cost",**a))
+              S=",".join(s+".v."+n for s in R for n in "01")
+              b="2010-06-07" if ds[0]=="G" else "2018-12-24"
+              for sc in ("ohlcv-1d","ohlcv-1h"):
+                  for l,x,y in (("HISTORY",b,"2026-12-30"),("ONE DAY","2026-12-29","2026-12-30")):
+                      print("COST",ds,sc,l,g("get_cost",dataset=ds,symbols=S,stype_in="continuous",schema=sc,start=x,end=y))
+          PY
+          python3 -W ignore t.py
