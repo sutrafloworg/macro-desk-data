@@ -132,16 +132,16 @@ try {
   for (const r of o.table) {
     const b = await ctx.MFD.getBars(r.sym, 170, true); if (!b || !b.bars) continue;
     const rows = b.bars.filter((x) => x && x[4] != null).map((x) => [new Date((new Date(x[0] * 1000).getUTCHours() >= 16 ? x[0] + 43200 : x[0]) * 1000).toISOString().slice(0, 10), ...[1, 2, 3, 4].map((k) => +(+x[k]).toPrecision(7))]);
-    // weekend sessions (24/7 crypto futures) count toward the next weekday's bar; a trailing one is still in progress
+    // 24/7 crypto futures: the session that opens Friday evening IS Monday's session, so it gets Monday's date
     const merged = [];
-    for (let i = 0; i < rows.length; i++) {
-      const g = new Date(rows[i][0] + "T12:00:00Z").getUTCDay();
-      if (g !== 0 && g !== 6) { merged.push(rows[i]); continue; }
-      if (i + 1 < rows.length) { const y = rows[i + 1].slice(); y[1] = rows[i][1]; y[2] = Math.max(y[2], rows[i][2]); y[3] = Math.min(y[3], rows[i][3]); rows[i + 1] = y; }
-      else merged.weekend = rows[i];
+    for (const r of rows) {
+      const q = r.slice();
+      for (let g = new Date(q[0] + "T12:00:00Z"); g.getUTCDay() === 0 || g.getUTCDay() === 6;) { g = new Date(g.getTime() + 864e5); q[0] = g.toISOString().slice(0, 10); }
+      const m = merged[merged.length - 1];
+      if (m && m[0] === q[0]) { m[2] = Math.max(m[2], q[2]); m[3] = Math.min(m[3], q[3]); m[4] = q[4]; } else merged.push(q);
     }
     // sessions still in progress (evening session, overnight, weekend) are not closes: keep them aside as the live price
-    let live = merged.weekend || null;
+    let live = null;
     const done = ctx.MFD._t && ctx.MFD._t.lastDoneDate ? ctx.MFD._t.lastDoneDate(Date.now()) : null;
     while (done && merged.length && merged[merged.length - 1][0] > done) live = merged.pop();
     prices[r.sym] = { name: r.name, front: r.front, atr: r.atr, bars: merged.slice(-160), ...(live ? { live } : {}) };
@@ -152,6 +152,13 @@ try {
   for (const p of Object.values(prices)) { const d = p.bars.length ? p.bars[p.bars.length - 1][0] : null; if (d) lastDates[d] = (lastDates[d] || 0) + 1; }
   const common = Object.entries(lastDates).sort((a, b) => b[1] - a[1] || (a[0] < b[0] ? 1 : -1))[0];
   const asof = (common && common[0]) || (o.forecast && o.forecast.asof) || (o.table[0] && o.table[0].asof);
+  // data quality: a market is stale when its last close is older than asof, flat when a bar has no real high/low
+  const stale = [], flat = [];
+  for (const [k, p] of Object.entries(prices)) {
+    const b = p.bars; if (!b.length || b[b.length - 1][0] < asof) stale.push(k);
+    if (b.slice(-15).some((x) => x[2] === x[3])) flat.push(k);
+  }
+  status.quality = { stale, flat };
   const lean = { meta: o.meta, source: status.source, asof, best: o.best, forecast: o.forecast, signals: o.signals, watch: o.watch, macro: o.macro, regime: o.regime, curves: o.curves, calendar: o.calendar, news: o.news, setupBook: o.setupBook };
   writeJSON("latest.json", lean);
   writeJSON("desk.json", desk);
