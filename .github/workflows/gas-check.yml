@@ -1,0 +1,32 @@
+name: gas-check
+# Prints only names, dates and counts. No prices, no keys.
+on:
+  push:
+    branches: [databento-test]
+    paths: [".github/workflows/gas-check.yml"]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Natural gas
+        env:
+          M: ${{ secrets.RELAXED_PIKE }}
+        run: |
+          cat > t.py <<'PY'
+          import os,json,time,urllib.request as u,urllib.parse as p,urllib.error as e
+          def m(x,**a):
+              time.sleep(13)
+              try: return json.load(u.urlopen(u.Request("https://api.massive.com/futures/v1/"+x+"?"+p.urlencode(a),headers={"Authorization":"Bearer "+os.environ["M"].strip()}),timeout=60))
+              except e.HTTPError as z: return {"results":[],"err":str(z.code)+z.read().decode()[:200]}
+          for c in ("NG","MNG","QG","HH","HP"):
+              r=m("contracts",product_code=c,date="2026-12-31",active="true",limit=300); R=r.get("results") or []
+              print("CONTRACTS",c,len(R),r.get("err"),[(x["ticker"],x.get("type"),x["last_trade_date"]) for x in sorted(R,key=lambda x:x["last_trade_date"])][:5],flush=True)
+          r=m("products",product_code="NG",date="2026-12-31",limit=5); print("PRODUCT NG",[(x.get("name"),x.get("trading_venue"),x.get("type")) for x in r.get("results") or []],r.get("err"),flush=True)
+          for t in ("NGG7","NGH7","NGF7","NGZ6","MNGG7","QGG7","HHG7"):
+              r=m("aggs/"+t,resolution="1session",limit=30,sort="window_start.desc"); R=r.get("results") or []
+              print("BARS",t,len(R),r.get("err"),[x["session_end_date"] for x in R[:2]],"volume",[x.get("volume") for x in R[:2]],flush=True)
+          PY
+          python3 -u t.py
