@@ -109,6 +109,21 @@ def score_row(r, bars):
     return out
 
 
+def rolled(r, p):
+    """Prices are back-adjusted: when the front contract rolls, the whole history shifts but the stored levels do not.
+    Move ref / stop / target by the same amount so an old trade is scored on the scale it was given on."""
+    if not r.get("front") or not p.get("front") or r["front"] == p["front"] or r.get("ref") is None:
+        return r
+    c = next((b[4] for b in p["bars"] if b[0] == r["date"]), None)
+    if c is None:
+        return r
+    x, q = c - float(r["ref"]), dict(r)
+    for k in ("ref", "stop", "target"):
+        if q.get(k) not in (None, ""):
+            q[k] = float(q[k]) + x
+    return q
+
+
 def score(d, prices):
     P = prices.get("prices", prices)
     for r in d["rows"]:
@@ -118,7 +133,7 @@ def score(d, prices):
         if not p:
             r["note"] = "no prices for " + r["sym"]
             continue
-        r.update(score_row(r, p["bars"]))
+        r.update(score_row(rolled(r, p), p["bars"]))
 
 
 def stats(d):
