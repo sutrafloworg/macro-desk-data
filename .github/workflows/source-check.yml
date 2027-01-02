@@ -1,0 +1,75 @@
+name: source-check
+# Tests data sources. Prints only dates, counts and % differences, never raw prices or keys.
+# Databento: free metadata lookups only, nothing is bought.
+on:
+  push:
+    branches: [databento-test]
+    paths: [".github/workflows/source-check.yml"]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check sources
+        env:
+          M: ${{ secrets.RELAXED_PIKE }}
+          K: ${{ secrets.DATABENTO_API_KEY }}
+        run: |
+          cat > /tmp/t.py <<'PY'
+          import os,json,time,base64,urllib.request as u,urllib.parse as p,urllib.error as e,datetime as d
+          def get(url,h={},raw=False):
+              try:
+                  b=u.urlopen(u.Request(url,headers={"User-Agent":"macro-desk-check",**h}),timeout=60).read().decode()
+                  return b if raw else json.loads(b)
+              except e.HTTPError as x: return "ERR %s %s"%(x.code,x.read().decode("utf8","replace")[:250])
+              except Exception as x: return "ERR "+type(x).__name__
+          now=lambda: d.datetime.now(d.timezone.utc)
+          MH={"Authorization":"Bearer "+os.environ["M"].strip()}; last=[0]
+          def m(path,**a):
+              time.sleep(max(0,12.6-(time.time()-last[0]))); last[0]=time.time()
+              return get("https://api.massive.com/futures/v1/"+path+"?"+p.urlencode(a),MH)
+          P=json.load(open("data/prices.json")); P=P.get("prices",P)
+          print("NOW",now(),flush=True)
+          r=m("contracts",product_code="ES",active="true",type="single",date="2026-12-31",limit=50)
+          print("CONTRACTS ES",[(x.get("ticker"),x.get("last_trade_date")) for x in r.get("results",[])][:6] if isinstance(r,dict) else r,flush=True)
+          tick=lambda f:f[:-4]+f[-1]
+          L=[(k,v["front"],v["bars"]) for k,v in P.items() if not k.startswith("ICE")]
+          L+=[("micro","MBTF2027",None),("micro","METF2027",None),("micro","M6EH2027",None)]
+          for k,f,ref in L:
+              r=m("aggs/"+tick(f),resolution="1session",limit=40,sort="window_start.desc",**{"window_start.gte":"2026-12-01"})
+              if not isinstance(r,dict): print("MASSIVE",k,tick(f),r,flush=True); continue
+              R=r.get("results") or []
+              D={x.get("session_end_date"):x for x in R}
+              flat=sum(x["high"]==x["low"] for x in R); st=sum(x.get("settlement_price") is not None for x in R)
+              diffs=[]
+              for b in (ref or [])[-12:]:
+                  x=D.get(b[0])
+                  if x: diffs.append((b[0][5:],*[round(100*(x[c]/b[i]-1),2) for i,c in ((2,"high"),(3,"low"),(4,"close"))],round(100*(x["settlement_price"]/b[4]-1),2) if x.get("settlement_price") else None))
+              print("MASSIVE",k,tick(f),"n",len(R),"flat",flat,"settle",st,"last",sorted(D)[-3:] if D else None,"DIFF%",diffs[-7:],flush=True)
+          for t in ("MBTF7","ESH7","CLG7"):
+              r=m("aggs/"+t,resolution="1min",limit=1,sort="window_start.desc",**{"window_start.gte":"2026-12-31"})
+              R=r.get("results") if isinstance(r,dict) else r
+              if isinstance(R,list) and R:
+                  w=d.datetime.fromtimestamp(R[0]["window_start"]/1e9,d.timezone.utc); print("NEWEST MINUTE",t,w,"age h",round((now()-w).total_seconds()/3600,2),flush=True)
+              else: print("NEWEST MINUTE",t,R,flush=True)
+          for t,a in (("ESH5","2024-12-15"),("ESM5","2025-04-01"),("ESZ4","2024-10-01")):
+              r=m("aggs/"+t,resolution="1session",limit=1000,sort="window_start.asc",**{"window_start.gte":a})
+              R=r.get("results") if isinstance(r,dict) else r
+              print("HISTORY",t,(len(R),R[0]["session_end_date"],R[-1]["session_end_date"]) if isinstance(R,list) and R else R,flush=True)
+          H={"Authorization":"Basic "+base64.b64encode((os.environ["K"].strip()+":").encode()).decode()}
+          def g(x,**a): return get("https://hist.databento.com/v0/metadata."+x+"?"+p.urlencode(a),H)
+          for ds in ("GLBX.MDP3","IFUS.IMPACT"):
+              r=g("get_dataset_range",dataset=ds); print("DB RANGE",ds,now(),r.get("end") if isinstance(r,dict) else r)
+              print("DB CONDITION",ds,g("get_dataset_condition",dataset=ds,start_date="2026-12-24",end_date="2027-01-01"))
+          for s in "CT KC SB CC DX".split():
+              print("DB ICE",s,"from 2018:",g("get_record_count",dataset="IFUS.IMPACT",symbols=s+".v.0",stype_in="continuous",schema="ohlcv-1d",start="2018-12-24",end="2026-12-31"),"last days",[g("get_record_count",dataset="IFUS.IMPACT",symbols=s+".v.0",stype_in="continuous",schema="ohlcv-1d",start=a,end=b) for a,b in (("2026-12-29","2026-12-30"),("2026-12-30","2026-12-31"),("2026-12-31","2027-01-01"))])
+          T=lambda n:"\n".join(n.strip().split("\n")[:2])[:160]+" ... "+n.strip().split("\n")[-1][:60]
+          Y="https://home.treasury.gov/resource-center/data-chart-center/interest-rates/daily-treasury-rates.csv/2026/all?field_tdr_date_value=2026&_format=csv&type="
+          for n,x in (("TREASURY yields",Y+"daily_treasury_yield_curve"),("TREASURY real",Y+"daily_treasury_real_yield_curve")):
+              r=get(x,raw=True); print("OFFICIAL",n,len(r),T(r))
+          r=get("https://publicreporting.cftc.gov/resource/6dca-aqww.json?"+p.urlencode({"$select":"max(report_date_as_yyyy_mm_dd) as d,count(*) as n"})); print("OFFICIAL CFTC",r)
+          PY
+          python3 -u /tmp/t.py
