@@ -1,1 +1,1 @@
-{"generated_utc":"2027-01-01T22:41:51.890Z","ok":true,"source":"tradingview","tv_probe":"ok","engine":"2.0.2","markets":33,"errors":[],"asof":"2026-12-31","best":"Japanese Yen SHORT"}
+{"generated_utc":"2027-01-02T07:00:46.587Z","ok":true,"source":"tradingview","tv_probe":"ok","engine":"2.0.2","markets":33,"errors":[],"quality":{"stale":[],"flat":["NYMEX:HO1!","NYMEX:RB1!","COMEX:SI1!","NYMEX:PL1!","COMEX:HG1!"]},"asof":"2026-12-31","best":"Japanese Yen SHORT"}
